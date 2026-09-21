@@ -659,6 +659,28 @@ def phase_fmap_traj(fmaps, tmp_root):
 
 # ---------------------------------------------------------------- 判定
 
+def betrun_disp_judged(r):
+    """run 间位移的唯一口径：相对组内**中位姿态**的位移。
+
+    判定（judge_run）和被试级汇总（betrun_disp_max）必须都走这里。
+    这两处曾各写一份取值逻辑，汇总那份误用了 vs_ref，导致同一张表里
+    reason 写「偏离中位姿态 5.50mm」而 betrun_disp_max 列写 8.80——
+    同一个量两个数，会把人引向错误结论。
+
+    vs_ref（相对配准基准卷）**只作诊断输出，不参与任何判定或汇总**：
+    基准卷按 min-outlier 选，可能本身就落在头位分布边缘。实测例证：
+    某 session 的基准卷落在最后一个 run，vs_ref 于是从 8.80 单调降到
+    0.00，按它判会得出「最后一个 run 完美、早期 run 全废」的反向结论，
+    而真实情况是全场缓慢单调漂移。详见 references/pitfalls.md §5a。
+
+    仅当中位姿态缺不出来时（组内只有一个 run）才退回 vs_ref。
+    """
+    br = r.get("betrun_disp_vs_median")
+    if br is None:
+        br = r.get("betrun_disp_vs_ref")
+    return br
+
+
 def judge_run(r, cfg):
     """返回 (status, [reasons])。fail 优先于 warn。"""
     fails, warns = [], []
@@ -737,11 +759,7 @@ def judge_run(r, cfg):
             fails.append(f"run 内位移范围 {md:.2f}mm (>{cfg['maxdisp_fail_vox']} 体素)")
         elif md > cfg["maxdisp_warn_vox"] * vox:
             warns.append(f"run 内位移范围 {md:.2f}mm (>{cfg['maxdisp_warn_vox']} 体素)")
-    # 判定用「相对组内中位姿态」的位移；vs_ref（相对配准基准卷）只作诊断输出，
-    # 因为基准卷是按信号质量选的，可能本身就在头位分布边缘。
-    br = r.get("betrun_disp_vs_median")
-    if br is None:
-        br = r.get("betrun_disp_vs_ref")
+    br = betrun_disp_judged(r)
     if br is not None:
         if br > cfg["betrun_fail"]:
             fails.append(f"头位偏离本 session 中位姿态 {br:.2f}mm，配准可能失败")
@@ -1567,7 +1585,9 @@ def summarize_subjects(runs, bids: Path, cfg):
 
         vals = lambda k: [r[k] for r in grp if r.get(k) is not None]  # noqa: E731
         fdm, pb = vals("fd_mean"), vals("pct_fd_gt_thresh")
-        ts, br = vals("tsnr_median"), vals("betrun_disp_vs_ref")
+        ts = vals("tsnr_median")
+        # 与 judge_run 同一口径（相对中位姿态），不能用 vs_ref —— 见 betrun_disp_judged
+        br = [v for v in (betrun_disp_judged(r) for r in grp) if v is not None]
         rows.append({
             "subject": sub, "session": ses, "status": status,
             "reason": "; ".join(reasons),

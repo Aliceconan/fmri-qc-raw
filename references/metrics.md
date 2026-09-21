@@ -160,6 +160,12 @@ Power 公式折算成一个 mm 数。
 可能正好在头位分布边缘，会把结论判反。实测案例见
 [`pitfalls.md`](pitfalls.md) §5a。
 
+被试级的 `betrun_disp_max` 是 **`vs_median` 的组内最大值**，与 run 级判定同一口径。
+取值统一走 `qc_raw.py` 的 `betrun_disp_judged()`，run 级判定和被试级汇总都调它——
+这两处曾各写一份逻辑、汇总那份误用了 `vs_ref`，结果同一张表里
+reason 写「偏离中位姿态 5.50mm」而 `betrun_disp_max` 列写 8.80。
+**同一个量在一张表里出现两个数，比数值错更容易把人引偏**，所以口径只留一处定义。
+
 **只在 `--motion-base global` 下有效**，因为需要所有 run 处在同一坐标系。
 `per-run` 模式下这两列是 `n/a`。
 
