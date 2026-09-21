@@ -533,51 +533,92 @@ def _print_shim_list(shimgrp):
         print(f"            ← series {','.join(str(m['series']) for m in members)}")
 
 
-def write_out(rows, outdir: Path):
-    outdir.mkdir(parents=True, exist_ok=True)
-    cols = ["series", "desc", "nfiles", "n_slices", "status", "coupled", "shim_mode",
+TSV_COLS = ["series", "desc", "nfiles", "n_slices", "status", "coupled", "shim_mode",
             "adj_prot_id", "shim_group", "f0", "ref_ampl", "manual_ref_ampl",
             "offset_mm", "along_mm", "inplane_mm",
             "normal_deg", "rot_vs_group_deg", "shimbox_ro", "shimbox_pe", "shimbox_th",
             "scanbox_ro", "scanbox_pe", "scanbox_th", "reason"]
+
+
+def tsv_row(r):
+    """按列名组装一行，只有**确实取不到**的字段才是 n/a。
+
+    `has_shim=False` 混了两种完全不同的情况，必须分开：
+      - scout / 派生图：**有 ASCCONV**，只是没有匀场框 → f0 / ref_ampl /
+        shim_mode / adj_prot_id / 扫描框 这些「调整(adjustment)」字段都在，照常写
+      - PhysioLog 等：**压根没有 CSA** → 确实什么都没有
+
+    早先这里对 `has_shim=False` 一律写 `"\\tn/a" * 18`，把 scout 的发射校准和 f0
+    一起丢了，于是 tsv 和第 [5] 层打印给出两个不同的 series 数（33 vs 37）——
+    打印读的是内存记录（对），tsv 是丢过的（错）。而 tsv 才是别人真正解析的产物。
+    按列名组装还顺带去掉了硬编码的列数：以后往 TSV_COLS 里加列不会再悄悄错位。
+    """
+    v = {c: "n/a" for c in TSV_COLS}
+    v["series"], v["desc"], v["nfiles"] = r["series"], r["desc"], r["nfiles"]
+    v["status"] = r.get("status", "skip")
+    v["reason"] = "; ".join(r.get("reason", [])) or r.get("note", "") or "n/a"
+
+    if r.get("ascconv"):            # 有 ASCCONV → adjustment 字段可用
+        for k in ("n_slices", "coupled", "shim_mode", "adj_prot_id", "f0",
+                  "shim_group"):
+            if r.get(k) is not None:
+                v[k] = r[k]
+        if r.get("ref_ampl") is not None:
+            v["ref_ampl"] = r["ref_ampl"]
+            v["manual_ref_ampl"] = 1 if r.get("man_ref") is not None else 0
+        sc = r.get("scan")
+        if sc:
+            v["scanbox_ro"] = f"{sc['ro']:.1f}"
+            v["scanbox_pe"] = f"{sc['pe']:.1f}"
+            v["scanbox_th"] = f"{sc['thick']:.1f}"
+
+    if r.get("has_shim"):           # 有匀场框 → 几何比对字段才有意义
+        c, sh = r["cmp"], r["shimbox"]
+        v["offset_mm"] = f"{c['dist']:.3f}"
+        v["along_mm"] = f"{c['along']:.3f}"
+        v["inplane_mm"] = f"{c['inplane']:.3f}"
+        v["normal_deg"] = f"{c['angle']:.4f}"
+        v["rot_vs_group_deg"] = f"{r.get('rot_vs_group', 0):.4f}"
+        v["shimbox_ro"] = f"{sh['ro']:.1f}"
+        v["shimbox_pe"] = f"{sh['pe']:.1f}"
+        v["shimbox_th"] = f"{sh['thick']:.1f}"
+
+    return [str(v[c]) for c in TSV_COLS]
+
+
+def write_out(rows, outdir: Path):
+    outdir.mkdir(parents=True, exist_ok=True)
+    cols = TSV_COLS
     tsv = outdir / "qc_shim.tsv"
     with tsv.open("w") as fh:
         fh.write("\t".join(cols) + "\n")
         for r in rows:
-            if not r.get("has_shim"):
-                fh.write(f"{r['series']}\t{r['desc']}\t{r['nfiles']}\tn/a\tskip"
-                         + "\tn/a" * 18 + f"\t{r.get('note','')}\n")
-                continue
-            c, sh, sc = r["cmp"], r["shimbox"], r["scan"]
-            fh.write("\t".join(str(x) for x in [
-                r["series"], r["desc"], r["nfiles"], r["n_slices"], r["status"],
-                r["coupled"], r["shim_mode"], r["adj_prot_id"], r["shim_group"], r["f0"],
-                r.get("ref_ampl") if r.get("ref_ampl") is not None else "n/a",
-                1 if r.get("man_ref") is not None else 0,
-                f"{c['dist']:.3f}", f"{c['along']:.3f}", f"{c['inplane']:.3f}",
-                f"{c['angle']:.4f}", f"{r.get('rot_vs_group',0):.4f}",
-                f"{sh['ro']:.1f}", f"{sh['pe']:.1f}", f"{sh['thick']:.1f}",
-                f"{sc['ro']:.1f}", f"{sc['pe']:.1f}", f"{sc['thick']:.1f}",
-                "; ".join(r["reason"]) or "n/a"]) + "\n")
+            fh.write("\t".join(tsv_row(r)) + "\n")
 
     js = outdir / "qc_shim.json"
     payload = []
     for r in rows:
         e = {k: r[k] for k in ("series", "desc", "nfiles", "status") if k in r}
         e["reason"] = r.get("reason", [])
-        if r.get("has_shim"):
-            e.update(coupled=r["coupled"], shim_mode=r["shim_mode"],
-                     adj_prot_id=r["adj_prot_id"], shim_group=r["shim_group"],
-                     f0=r["f0"], shim_current=r["shim"],
+        # 与 tsv_row 同一套分界：有 ASCCONV 就写 adjustment 字段，
+        # 有匀场框才写几何比对字段。别再用 has_shim 一刀切（见 tsv_row 注释）。
+        if r.get("ascconv"):
+            e.update(coupled=r.get("coupled"), shim_mode=r.get("shim_mode"),
+                     adj_prot_id=r.get("adj_prot_id"), f0=r.get("f0"),
+                     shim_current=r.get("shim"),
                      ref_amplitude=r.get("ref_ampl"),
                      manual_ref_amplitude=r.get("man_ref") is not None,
-                     rf_pulse_amplitude=r.get("rf_ampl"),
-                     shimbox={k: (v.tolist() if isinstance(v, np.ndarray) else v)
+                     rf_pulse_amplitude=r.get("rf_ampl"))
+            if r.get("shim_group") is not None:
+                e["shim_group"] = r["shim_group"]
+            if r.get("scan"):
+                e["scanbox"] = {k: (v.tolist() if isinstance(v, np.ndarray) else v)
+                                for k, v in r["scan"].items()}
+        if r.get("has_shim"):
+            e.update(shimbox={k: (v.tolist() if isinstance(v, np.ndarray) else v)
                               for k, v in r["shimbox"].items()},
-                     scanbox={k: (v.tolist() if isinstance(v, np.ndarray) else v)
-                              for k, v in r["scan"].items()},
                      compare=r["cmp"], rot_vs_group=r.get("rot_vs_group"))
-        else:
+        if not r.get("ascconv"):
             e["note"] = r.get("note", "")
         payload.append(e)
     js.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
