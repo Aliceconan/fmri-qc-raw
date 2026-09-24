@@ -155,7 +155,20 @@ def rot_delta(a, b):
 
 # ---------------------------------------------------------------- 扫描目录
 def index_series(root: Path, exts=("*.IMA", "*.dcm", "*.DCM")):
-    """按 SeriesNumber 归组，每组只留第一个文件（协议在 series 级别，逐帧相同）。"""
+    """按 **SeriesInstanceUID** 归组，每组只留第一帧（协议在 series 级别，逐帧相同）。
+
+    返回按采集时刻排序的记录列表：{label, sn, uid, file, count, acq}。
+
+    **绝不能按 SeriesNumber 归组。** 扫描仪软件中途重启会让编号从头开始，
+    于是同一场里两个物理上不同的 series 共用一个号。实测
+    `session B1`：14:58 软件重启后 SN 1–23 各被用了第二次，
+    按 SN 归组（每号只留第一帧）会把 `TASK_run_03/04/05` 连同
+    `reverse_PE_02/03/04` 一起**静默丢掉**——报告看上去完全正常，
+    只是 7 个 run 少了 3 个，不会有任何报错。
+
+    撞号时 label 加字母后缀区分（`16` / `16b`），原始 SeriesNumber 另存 `sn`。
+    PhysioLog 之类没有 AcquisitionTime 的排在最后。
+    """
     files = []
     for e in exts:
         files += glob.glob(str(root / "**" / e), recursive=True)
@@ -164,18 +177,37 @@ def index_series(root: Path, exts=("*.IMA", "*.dcm", "*.DCM")):
     if not files:
         raise SystemExit(f"目录里没找到 DICOM（{'/'.join(exts)}）：{root}")
 
-    first, count = {}, {}
+    groups = {}
     for f in files:
         try:
             hdr = pydicom.dcmread(f, stop_before_pixels=True,
-                                  specific_tags=["SeriesNumber"])
+                                  specific_tags=["SeriesNumber", "SeriesInstanceUID",
+                                                 "AcquisitionTime", "InstanceNumber"])
+            uid = str(hdr.SeriesInstanceUID)
             sn = int(hdr.SeriesNumber)
         except Exception:
             continue
-        count[sn] = count.get(sn, 0) + 1
-        if sn not in first:
-            first[sn] = f
-    return first, count
+        inst = int(getattr(hdr, "InstanceNumber", 0) or 0)
+        acq = str(getattr(hdr, "AcquisitionTime", "") or "")
+        g = groups.get(uid)
+        if g is None:
+            g = groups[uid] = {"sn": sn, "uid": uid, "file": f, "count": 0,
+                               "acq": acq, "_inst": inst}
+        g["count"] += 1
+        if inst < g["_inst"]:            # 真正的第一帧按 InstanceNumber 取
+            g["_inst"], g["file"] = inst, f
+        if acq and (not g["acq"] or acq < g["acq"]):
+            g["acq"] = acq
+
+    recs = sorted(groups.values(), key=lambda g: (g["acq"] or "99", g["sn"]))
+
+    seen = {}
+    for g in recs:                        # 撞号的加字母后缀
+        k = seen.get(g["sn"], 0)
+        seen[g["sn"]] = k + 1
+        g["label"] = str(g["sn"]) if k == 0 else f'{g["sn"]}{chr(ord("b") + k - 1)}'
+        g.pop("_inst", None)
+    return recs
 
 
 def slice_center_from_dicom(ds):
@@ -189,12 +221,13 @@ def slice_center_from_dicom(ds):
 
 # ---------------------------------------------------------------- 主流程
 def collect(root: Path):
-    first, count = index_series(root)
+    recs = index_series(root)
     rows = []
-    for sn in sorted(first):
-        ds, d = read_ascconv(first[sn])
+    for g in recs:
+        ds, d = read_ascconv(g["file"])
         desc = str(getattr(ds, "SeriesDescription", "?"))
-        rec = dict(series=sn, desc=desc, nfiles=count.get(sn, 0), file=first[sn],
+        rec = dict(series=g["label"], series_number=g["sn"], uid=g["uid"],
+                   acq_time=g["acq"], desc=desc, nfiles=g["count"], file=g["file"],
                    has_shim="sAdjData.sAdjVolume.dThickness" in d, ds=ds)
         if not d:
             rec["note"] = "无 CSA/ASCCONV（非西门子或已去私有头）"
@@ -429,6 +462,37 @@ def print_groups(geo, shimgrp):
     _print_shim_list(shimgrp)
 
 
+def print_sn_collisions(rows):
+    """报 SeriesNumber 撞号——扫描仪软件中途重启后编号从头开始造成的。
+
+    这一项必须在转 BIDS 前看：dcm2bids 的 criteria 允许按 SeriesNumber 匹配，
+    dcm2niix 的输出名模板 `%s` 也是 SeriesNumber。撞号时两个物理上不同的
+    series 会匹配到同一条规则、或写到同一个输出文件互相覆盖。
+    dcm2niix 内部按 SeriesInstanceUID 拆分，所以数据本身不会混，
+    但**落盘文件名会撞**，必须改用 SeriesDescription + 采集时刻来区分。
+    """
+    by_sn = {}
+    for r in rows:
+        by_sn.setdefault(r.get("series_number"), []).append(r)
+    dups = {k: v for k, v in by_sn.items() if len(v) > 1}
+    print("\n=== SeriesNumber 撞号（软件重启会让编号从头开始）===")
+    if not dups:
+        print("  ✓ 无撞号，SeriesNumber 可唯一标识 series")
+        return
+    print(f"  ⚠ {len(dups)} 个编号被重复使用："
+          f"{','.join(str(k) for k in sorted(dups, key=lambda x: (x is None, x)))}")
+    for sn in sorted(dups, key=lambda x: (x is None, x))[:6]:
+        for r in dups[sn]:
+            t = (r.get("acq_time") or "")[:6]
+            tf = f"{t[:2]}:{t[2:4]}:{t[4:6]}" if len(t) >= 6 else "—"
+            print(f'      SN {sn:>3}  ser {r["series"]:<4} {tf:>9}  '
+                  f'{r["desc"][:34]:<34} {r["nfiles"]:>5} 帧')
+    if len(dups) > 6:
+        print(f"      …另有 {len(dups)-6} 组，详见 qc_shim.tsv 的 series / series_number 两列")
+    print("  → 转换时**不要按 SeriesNumber 匹配或命名**，改用 SeriesDescription；"
+          "本表 series 列已用字母后缀（如 16b）区分同号的第 2 次出现")
+
+
 def print_duplicates(dup):
     """同名 series 一览。"""
     if not dup:
@@ -533,7 +597,8 @@ def _print_shim_list(shimgrp):
         print(f"            ← series {','.join(str(m['series']) for m in members)}")
 
 
-TSV_COLS = ["series", "desc", "nfiles", "n_slices", "status", "coupled", "shim_mode",
+TSV_COLS = ["series", "series_number", "acq_time",
+            "desc", "nfiles", "n_slices", "status", "coupled", "shim_mode",
             "adj_prot_id", "shim_group", "f0", "ref_ampl", "manual_ref_ampl",
             "offset_mm", "along_mm", "inplane_mm",
             "normal_deg", "rot_vs_group_deg", "shimbox_ro", "shimbox_pe", "shimbox_th",
@@ -555,6 +620,12 @@ def tsv_row(r):
     """
     v = {c: "n/a" for c in TSV_COLS}
     v["series"], v["desc"], v["nfiles"] = r["series"], r["desc"], r["nfiles"]
+    # series 是显示标签（撞号时带字母后缀），series_number 是 DICOM 原值。
+    # 两列都要有：前者唯一，后者才是 dcm2bids / dcm2niix 实际看到的东西。
+    if r.get("series_number") is not None:
+        v["series_number"] = r["series_number"]
+    if r.get("acq_time"):
+        v["acq_time"] = r["acq_time"][:6]
     v["status"] = r.get("status", "skip")
     v["reason"] = "; ".join(r.get("reason", [])) or r.get("note", "") or "n/a"
 
@@ -719,6 +790,7 @@ def main():
     if spec:
         print_scan_groups(spec)
     print_transmit(rows)
+    print_sn_collisions(rows)
     print_duplicates(dup)
 
     n_f = sum(1 for r in rows if r["status"] == "fail")
