@@ -44,7 +44,7 @@ qc_raw:
   #   7T 0.9mm iso GE-EPI TR=3 126层 MB3    → 新口径 14.1-14.3（2 个 50TR run，仅参考）
   #   3T 3.0mm EPI（默认值，未严格标定）    → 40 / 20
   # 「旧口径」= 2026-09-29 之前，tSNR 沿用共享基准卷配准，非基准 run 偏高 5-15%
-  # （pitfalls §5h）。新口径 tSNR 一律配到本 run 自己的卷。
+  # （CHANGELOG §5h）。新口径 tSNR 一律配到本 run 自己的卷。
   # 设成 null 可关掉绝对判定，只靠下面的相对判定。
   tsnr_warn: 40.0
   tsnr_fail: 20.0
@@ -152,11 +152,11 @@ qc_raw:
 
   # global  = 同几何组所有 run 配到同一基准卷（默认，才能算 run 间头动）
   # per-run = 每个 run 配到自己的 min-outlier 卷（run 间头动不可用）
-  # 只影响头动。tSNR 不管哪种模式都配到本 run 自己的卷（pitfalls §5h）
+  # 只影响头动。tSNR 不管哪种模式都配到本 run 自己的卷（CHANGELOG §5h）
   motion_base: global
 
   # 几何分组的层面规划容差：FOV 中心差或朝向差超过它，即拆成另一个几何组、
   # 单独选基准卷。同一协议复制出来的 run 规划差 0.00；另一套协议或没按被试
-  # 重摆的模板位置会差几 mm / 十几度，混在一组会把规划差当头动（pitfalls §5h）
+  # 重摆的模板位置会差几 mm / 十几度，混在一组会把规划差当头动（CHANGELOG §5h）
   presc_group_shift_mm: 1.0
   presc_group_angle_deg: 1.0

@@ -108,7 +108,7 @@ DEFAULT_CFG = {
     "presc_angle_warn": 2.0,      # 度，层面朝向偏离
     # 几何分组的层面规划容差：超出即视为另一次规划，单独成组、单独选基准卷。
     # 3dvolreg 在体素网格里配准，不理会两套规划的朝向差，跨规划配准会把
-    # 规划差当成头动，重采样还会平滑掉噪声、抬高 tSNR（pitfalls §5h）。
+    # 规划差当成头动，重采样还会平滑掉噪声、抬高 tSNR（CHANGELOG §5h）。
     # 同一协议复制出来的 run 规划完全相同（差 0.00），1mm/1° 足够宽。
     "presc_group_shift_mm": 1.0,
     "presc_group_angle_deg": 1.0,
@@ -442,7 +442,7 @@ def pair_fmap(run, fmaps, shift_tol=1.0, ang_tol=1.0):
     只有时间距离才有物理意义；但必须按空档算，不能按开始时刻（见 time_gap）。
 
     旧版只有「时间最近」且按开始时刻算，同一 session 里两套同矩阵 0.9mm
-    协议时，把 FALL 的 func 配到了上一套协议的 reverse 上（pitfalls §5h）。
+    协议时，把 FALL 的 func 配到了上一套协议的 reverse 上（CHANGELOG §5h）。
     第 2 层单独就能挡住这个错（两套协议规划差 6.8mm / 13°）。
     """
     if not fmaps:
@@ -747,7 +747,7 @@ def phase_fmap_traj(fmaps, tmp_root):
 
     按 (矩阵, 体素, acq) 分组，每组各自以组内第一个 fmap 为零点。
     不分组时，一个 session 里混了 1.2mm 和 0.9mm 的 reverse-PE，3dvolreg
-    因网格不同直接报错，整场轨迹全丢（pitfalls §5h）。
+    因网格不同直接报错，整场轨迹全丢（CHANGELOG §5h）。
     返回 {fmap_name: (组键, 6 参数)}，只有同组的轨迹值可以相减。
     """
     groups = defaultdict(list)
@@ -793,7 +793,7 @@ def betrun_disp_judged(r):
     基准卷按 min-outlier 选，可能本身就落在头位分布边缘。实测例证：
     某 session 的基准卷落在最后一个 run，vs_ref 于是从 8.80 单调降到
     0.00，按它判会得出「最后一个 run 完美、早期 run 全废」的反向结论，
-    而真实情况是全场缓慢单调漂移。详见 references/pitfalls.md §5a。
+    而真实情况是全场缓慢单调漂移。详见 CHANGELOG.md §5a。
 
     仅当中位姿态缺不出来时（组内只有一个 run）才退回 vs_ref。
     """
@@ -1046,7 +1046,7 @@ def main():
     # ---- 几何分组 + 选基准卷 ----
     # 分辨率/矩阵/PE 不同的 run 之间做刚体配准没有意义，必须分组；
     # 同分辨率但层面规划不同（另一套协议、没按被试重摆的模板位置）也要分开：
-    # 3dvolreg 在体素网格里配准，跨规划会把规划差当成头动（pitfalls §5h）
+    # 3dvolreg 在体素网格里配准，跨规划会把规划差当成头动（CHANGELOG §5h）
     coarse = defaultdict(list)
     for r in runs:
         if r.get("qc_error"):

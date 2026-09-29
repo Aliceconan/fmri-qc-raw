@@ -158,7 +158,7 @@ Power 公式折算成一个 mm 数。
 
 ⚠️ **不能拿 `vs_ref` 判定**：基准卷按 min-outlier 选（信号最干净），
 可能正好在头位分布边缘，会把结论判反。实测案例见
-[`pitfalls.md`](pitfalls.md) §5a。
+[`CHANGELOG.md`](../CHANGELOG.md) §5a。
 
 被试级的 `betrun_disp_max` 是 **`vs_median` 的组内最大值**，与 run 级判定同一口径。
 取值统一走 `qc_raw.py` 的 `betrun_disp_judged()`，run 级判定和被试级汇总都调它——
@@ -239,7 +239,7 @@ blip / topup 假设 func 和 reverse-PE fmap 处在**同一头位**。头动过�
 **空档** = 两段采集区间之间的间隔（区间 = 开始时刻 + volume 数 × TR），不是开始时刻之差。
 reverse-PE 通常接在 run 之后，按开始时刻比，run 越长就越吃亏：实测 150s 的 run
 离自己的 reverse 是 327s，离上一套协议的 reverse 只有 260s，旧版因此配错；
-按空档是 177s vs 251s。见 pitfalls §5h。
+按空档是 177s vs 251s。见 CHANGELOG §5h。
 
 ### ⚠ 刚体配准会把畸变差异算成头动
 
@@ -330,7 +330,7 @@ min-outlier 卷作为全组基准。
 聚类（FOV 中心差 ≤ `presc_group_shift_mm`、朝向差 ≤ `presc_group_angle_deg`，
 默认 1mm / 1°），结果写在 `geom_group`。分辨率/矩阵/PE 不同的 run 之间做刚体
 配准没有意义；规划不同的 run 之间 3dvolreg 会把规划差当头动（它在体素网格里
-配准，不理会朝向差），也必须分开。见 pitfalls §5h。
+配准，不理会朝向差），也必须分开。见 CHANGELOG §5h。
 
 **这个共享基准卷只用于头动。** tSNR 另配到每个 run 自己的 min-outlier 卷，见 §4。
 
@@ -342,7 +342,7 @@ min-outlier 卷作为全组基准。
 |---|---|---|
 | `outlier_fraction` | `3dToutcount -automask -fraction -legendre` | 每个 TR 中被判为时间序列离群的体素比例 |
 | `dvars` | `3dTto1D -method dvars` | **在未做 MoCo 的原始数据上算**，因此比预处理后偏高，只做相对比较 |
-| `tsnr_median` | `3dvolreg` 配到**本 run 自己的** min-outlier 卷 → `3dTstat -cvarinv` → 本 run automask 内取中位数 | `-cvarinv` 会先去掉均值+线性趋势再算 stdev。**必须在 MoCo 之后算**，否则测的是头动。**不能用组内共享基准卷的配准结果**：离基准越远重采样越狠，插值平滑压低 stdev，tSNR 虚高（实测 +16%），见 pitfalls §5h。`tsnr_base=own` 标记新口径 |
+| `tsnr_median` | `3dvolreg` 配到**本 run 自己的** min-outlier 卷 → `3dTstat -cvarinv` → 本 run automask 内取中位数 | `-cvarinv` 会先去掉均值+线性趋势再算 stdev。**必须在 MoCo 之后算**，否则测的是头动。**不能用组内共享基准卷的配准结果**：离基准越远重采样越狠，插值平滑压低 stdev，tSNR 虚高（实测 +16%），见 CHANGELOG §5h。`tsnr_base=own` 标记新口径 |
 | `gs_drift_pct` | 全脑均值时间序列（跳过前 5 帧）线性拟合，`\|slope × N\| / mean × 100` | 扫描仪漂移 / 被试逐渐移出视野 |
 | `n_nonsteady_est` | 全脑均值前 10 帧中，偏离稳态中位数 > 5×MAD 的**连续前缀**长度 | 未剔除的 dummy 或未达稳态 |
 
@@ -396,7 +396,7 @@ acq 必须在键里：同 task 同矩阵的两套协议（如带宽不同）tSNR
 
 ⚠ 第一行是 **2026-09-29 之前的旧口径**（tSNR 沿用共享基准卷的配准结果），
 非基准 run 被插值平滑抬高过；新口径下同样的数据会略低，新旧对照见
-pitfalls §5h。门限 20 / 12 离实测中位数足够远，重标定前仍可当兜底用。
+CHANGELOG §5h。门限 20 / 12 离实测中位数足够远，重标定前仍可当兜底用。
 
 ### 非稳态帧的判读
 

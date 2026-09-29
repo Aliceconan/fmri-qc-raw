@@ -14,7 +14,7 @@ qc_shim.py — 匀场框 / 扫描框几何与匀场结果一致性检查（**吃
   [4]  series 间   发射校准——reference amplitude 是否被手动钉死、组内是否一致
 
 不查相位编码方向。CSA 的 PhaseEncodingDirectionPositive 不能直接折算成解剖方向
-（见 references/pitfalls.md §5e），要查方向请转 BIDS 后看 sidecar。
+（见 references/shim.md §5e），要查方向请转 BIDS 后看 sidecar。
 
 用法：
     python3 qc_shim.py --dicom <DICOM目录>
