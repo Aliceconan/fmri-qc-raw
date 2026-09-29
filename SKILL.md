@@ -385,8 +385,12 @@ tSNR 系统性偏高——基准 run 自己反而最低。代价是非基准 run
 
 ### fmap 配对与轨迹按几何分组
 
-- 配对先限定**同矩阵同体素**、func 带 acq 时再限定**同 acq** 的 fmap，
-  然后才走 IntendedFor → run 实体 → 采集时间最近。
+- 配对先限定**同矩阵同体素** → **同层面规划** → func 带 acq 时**同 acq** 的 fmap，
+  然后才走 IntendedFor → run 实体 → **采集空档最小**（两段采集区间之间的间隔，
+  不是开始时刻之差——reverse 接在 run 之后采，按开始时刻比会偏向上一个 run 的
+  reverse）。
+- dcm2bids 3.2 只认 `sidecar_changes: {"IntendedFor": [...]}`；顶层
+  `intended_for`（2.x 写法）会被静默忽略，fmap 里就没有 IntendedFor，配对只能靠兜底。
 - fmap 轨迹（估 B0 漂移用）按 `(矩阵, 体素, acq)` 分组各自计算；
   被试级 `b0_drift_pe_mm` 只在同一几何组 + 同一轨迹组内估。
 - 相对 tSNR（`tsnr_rel_pct`）按 `(task, acq, 矩阵, 体素)` 分组；

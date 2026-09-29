@@ -392,9 +392,12 @@ def scan_fmaps(bids_dir: Path, subject, session):
         zooms = [float(z) for z in img.header.get_zooms()[:3]]
         rot = aff[:3, :3]
         ents = parse_entities(f.name)
+        nvol = int(shape[3]) if len(shape) > 3 else 1
+        tr = js.get("RepetitionTime")
         out.append({
             "path": str(f), "name": f.name.split(".nii")[0],
             "run": ents.get("run"),
+            "duration_sec": nvol * float(tr) if tr else None,
             "acq": ents.get("acq", ""),
             "dim_str": "x".join(str(s) for s in shape[:3]),
             "vox_str": "x".join(f"{z:.2f}" for z in zooms),
@@ -408,17 +411,39 @@ def scan_fmaps(bids_dir: Path, subject, session):
     return out
 
 
-def pair_fmap(run, fmaps):
+def time_gap(run, fm):
+    """两次采集之间的**空档**（秒）：区间不重叠时取近端之间的距离，重叠为 0。
+
+    不能用开始时刻之差：reverse-PE 通常紧跟在 run **之后**采，run 越长，
+    func 开始时刻离它自己的 reverse 越远，反而可能离上一套协议的 reverse 更近。
+    实测：FALL 开始 13:52:20，自己的 reverse 13:57:47（差 327s，含 150s run
+    + 177s 准备），上一套协议的 reverse 13:48:00（差 260s）→ 按开始时刻配错；
+    按空档是 177s vs 251s → 配对。缺时长时退回开始时刻之差。
+    """
+    a, b = scan_time_key(run.get("scan_date")), scan_time_key(fm.get("scan_date"))
+    if a[0] or b[0]:
+        return None
+    rs, fs = a[2], b[2]
+    re_ = rs + (run.get("duration_sec") or 0.0)
+    fe = fs + (fm.get("duration_sec") or 0.0)
+    return max(0.0, fs - re_, rs - fe)
+
+
+def pair_fmap(run, fmaps, shift_tol=1.0, ang_tol=1.0):
     """给一个 func run 找配对的 fmap。
 
-    先限定候选：矩阵与体素必须和 func 相同（不同分辨率的 reverse-PE 不可能
-    服务这个 run）；func 带 acq 且有同 acq 的 fmap 时，再收窄到同 acq。
-    之后的优先级：BIDS 的 IntendedFor → run 实体号相同 → 采集时间最近。
-    时间最近是最稳的兜底：fmap 少于 run 时（一个 fmap 服务多个 run），
-    只有时间距离才有物理意义。
+    逐层限定候选（每层只在有候选时才收窄，一层都不满足就保留上一层）：
+      1. 矩阵与体素和 func 相同 —— 不同分辨率的 reverse-PE 不可能服务这个 run
+      2. 层面规划和 func 相同（中心差 ≤ shift_tol mm、朝向差 ≤ ang_tol°）——
+         topup 要求 AP/PA 在同一网格，规划不同的 reverse 物理上配不了
+      3. func 带 acq 时收窄到同 acq
+    之后的优先级：BIDS 的 IntendedFor → run 实体号相同 → 采集空档最小。
+    时间是最稳的兜底：fmap 少于 run 时（一个 fmap 服务多个 run），
+    只有时间距离才有物理意义；但必须按空档算，不能按开始时刻（见 time_gap）。
 
-    不先限定会配错：同一 session 里两套 0.9mm 测试协议 + 1.2mm 主实验时，
-    按时间就近把 A 协议的 func 配到了 B 协议的 reverse-PE 上（pitfalls §5h）。
+    旧版只有「时间最近」且按开始时刻算，同一 session 里两套同矩阵 0.9mm
+    协议时，把 FALL 的 func 配到了上一套协议的 reverse 上（pitfalls §5h）。
+    第 2 层单独就能挡住这个错（两套协议规划差 6.8mm / 13°）。
     """
     if not fmaps:
         return None, None
@@ -427,6 +452,11 @@ def pair_fmap(run, fmaps):
                  and fm.get("vox_str") == run.get("vox_str")]
     if same_geom:
         fmaps = same_geom
+    same_presc = [fm for fm in fmaps
+                  if (d := presc_diff(run, fm)) is not None
+                  and d[0] <= shift_tol and d[1] <= ang_tol]
+    if same_presc:
+        fmaps = same_presc
     if run.get("acq"):
         same_acq = [fm for fm in fmaps if fm.get("acq") == run["acq"]]
         if same_acq:
@@ -442,13 +472,10 @@ def pair_fmap(run, fmaps):
         same = [fm for fm in fmaps if fm.get("run") == run["run"]]
         if len(same) == 1:
             return same[0], "run 实体"
-    tk = scan_time_key(run.get("scan_date"))
-    if tk[0] == 0:
-        cand = [fm for fm in fmaps if scan_time_key(fm.get("scan_date"))[0] == 0]
-        if cand:
-            return min(cand, key=lambda fm:
-                       abs(scan_time_key(fm["scan_date"])[2] - tk[2])), "采集时间最近"
-    return fmaps[0], "回退第一个"
+    cand = [(g, fm) for fm in fmaps if (g := time_gap(run, fm)) is not None]
+    if cand:
+        return min(cand, key=lambda x: x[0])[1], "采集空档最小"
+    return fmaps[0], ("唯一同几何候选" if len(fmaps) == 1 else "回退第一个")
 
 
 def find_events(run):
@@ -1078,7 +1105,8 @@ def main():
             key = (r["subject"], r["session"])
             if key not in fm_cache:
                 fm_cache[key] = scan_fmaps(bids, r["subject"], r["session"])
-            fm, how = pair_fmap(r, fm_cache[key])
+            fm, how = pair_fmap(r, fm_cache[key], cfg["presc_group_shift_mm"],
+                                cfg["presc_group_angle_deg"])
             if fm is None:
                 continue
             r["fmap_pair_method"] = how

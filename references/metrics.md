@@ -229,9 +229,17 @@ blip / topup 假设 func 和 reverse-PE fmap 处在**同一头位**。头动过�
 
 ### 配对规则
 
-优先级：BIDS `IntendedFor` → `run` 实体号相同 → **采集时间最近**。
-时间最近是最稳的兜底：fmap 少于 run 时（一个 fmap 服务多个 run），
-只有时间距离才有物理意义。输出列 `fmap_pair_method` 记录用了哪条。
+先逐层限定候选（每层有候选才收窄）：**同矩阵同体素** → **同层面规划**
+（中心 ≤ `presc_group_shift_mm`、朝向 ≤ `presc_group_angle_deg`）→ func 带 acq 时**同 acq**。
+
+再按优先级：BIDS `IntendedFor` → `run` 实体号相同 → **采集空档最小**。
+时间是最稳的兜底：fmap 少于 run 时（一个 fmap 服务多个 run），只有时间距离才有物理意义。
+输出列 `fmap_pair_method` 记录用了哪条（`唯一同几何候选` = 限定后只剩一个）。
+
+**空档** = 两段采集区间之间的间隔（区间 = 开始时刻 + volume 数 × TR），不是开始时刻之差。
+reverse-PE 通常接在 run 之后，按开始时刻比，run 越长就越吃亏：实测 150s 的 run
+离自己的 reverse 是 327s，离上一套协议的 reverse 只有 260s，旧版因此配错；
+按空档是 177s vs 251s。见 pitfalls §5h。
 
 ### ⚠ 刚体配准会把畸变差异算成头动
 

@@ -368,7 +368,13 @@ run-02 的一帧，新版 tSNR 各配回自己的卷：
    `geom_group`；run 间位移、pose 中位、B0 漂移都只在组内算。
 2. tSNR 与头动解耦：头动仍配共享基准卷，tSNR 一律配**本 run 自己的**
    min-outlier 卷（`tsnr_base=own`）。
-3. fmap 配对先限定同矩阵同体素、同 acq，再走 IntendedFor → run → 时间。
+3. fmap 配对先限定同矩阵同体素 → **同层面规划** → 同 acq，再走 IntendedFor →
+   run → **采集空档最小**。旧版的时间兜底比的是开始时刻：reverse 接在 run 之后采，
+   FALL 开始时刻离自己的 reverse 327s（150s run + 177s 准备），离上一套协议的
+   reverse 只有 260s，于是配错。按两段采集之间的空档算是 177s vs 251s。
+   另外这场本该有 IntendedFor，但 dcm2bids 3.2 只认 `sidecar_changes.IntendedFor`，
+   配置里写成 2.x 的顶层 `intended_for` 会被**静默忽略**，所有 fmap 都没写上，
+   才一路落到了时间兜底。规划 / acq / 空档三层各自单独都能挡住这次错配。
 4. fmap 轨迹按 `(矩阵, 体素, acq)` 分组；被试级 B0 漂移只在同一几何组 +
    同一轨迹组内估（本 session 修好后给出 3.73mm，人工逐 run 分解是 3.8mm）。
 5. 相对 tSNR 和层面重新规划检测的分组键都加上 acq。
