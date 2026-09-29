@@ -29,7 +29,7 @@ python3 "$SKILL_DIR/scripts/qc_shim.py" --dicom /path/to/dcm --verify
 |---|---|---|
 | **series 内** | 匀场框 vs 扫描框：中心偏移、法向夹角、FOV 覆盖 | 偏移 > `--max-offset`(5mm) 或夹角 > `--max-angle`(3°) → `fail`；匀场框比扫描框小 → `warn` |
 | **series 间·匀场框几何** | 匀场框几何分组，组内面内朝向是否统一 | 朝向差 > `--max-rot`(0.5°) → `warn` |
-| **series 间·扫描框几何** | 同规格 EPI 的扫描框分组——func 与其反向 PE 图必须同组 | 分出多组 → `warn`（topup 的两个输入几何不同） |
+| **series 间·扫描框几何** | 同规格 EPI 的扫描框分组——func 与其反向 PE 图必须同组 | 某组只有一种 PE 极性、相反极性在别的组 → `warn`；各组内 func/reverse 齐全不报（CHANGELOG §20） |
 | **series 间·匀场结果** | 实际 shim 电流 + 中心频率分组 | 同一定位下出现多套匀场结果 → `warn` |
 | **series 间·发射校准** | reference amplitude 是否被手动钉死、同规格 EPI 内是否一致 | 带 `ucManualReferenceAmplitudeValid` → `warn`，并折算实际翻转角占标称的比例 |
 | **series 名撞名** | 按 `SeriesDescription` 归组，同名即报 | 非定位像同名 → `warn`，并按帧数差异提示是中断+重扫还是两次完整采集 |
@@ -75,7 +75,7 @@ python3 "$SKILL_DIR/scripts/qc_shim.py" --dicom /path/to/dcm --verify
 **不是实际位移**——扫描仪重设了 f0，常数项大部分会被 topup 吸收进场估计；
 真正建模不了的是一/二阶 shim 的空间不均匀差异。别拿这个数去汇报。
 
-产物 `qc_shim.tsv`（一行一个 series，24 列）+ `qc_shim.json`（含完整框几何与 shim 电流）。
+产物 `qc_shim.tsv`（一行一个 series，28 列）+ `qc_shim.json`（含完整框几何与 shim 电流）。
 有 `fail` 退出码为 1。
 
 **厂商限制**：只有 Siemens 经典 DICOM/`.IMA` 能拿到完整几何。

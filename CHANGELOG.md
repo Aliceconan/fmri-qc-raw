@@ -9,6 +9,7 @@
 | 日期 | 改动 | 影响旧结果 |
 |---|---|---|
 | 2026-09-29 | tSNR 改配本 run 自己的卷（`tsnr_base=own`）；几何分组按层面规划拆；fmap 配对加规划限定、时间按空档；轨迹/相对 tSNR/重规划检测分组带 acq（§5h） | 是：无 `tsnr_base` 列的结果非基准 run tSNR 偏高 5–15%，需重跑 |
+| 2026-09-29 | qc_shim [2b] 按 PE 极性判扫描框分组（§20） | 否（只是少报误报） |
 | 2026-09 之前 | vs_median 判定（§5a）、base_volume 溯源（§5b）、pe_dir 移出一致性（§12b）、最长 run 推断期望 volume（§3）、maxdisp_range（§1）、符号换算（§2） | 见各条 |
 
 ## A. 已由代码修复
@@ -182,6 +183,14 @@ run-02 的一帧，新版 tSNR 各配回自己的卷：
 只把最终 tSNR 图（最近邻）重采样到同一空间，在 mask 交集内比。
 同一对数据换口径，fall09/test09 的比值能在 0.94–1.09 之间摆。
 
+
+### 20. qc_shim [2b]：同规格分成多组不等于配对错误
+
+同 session 两套同规格 0.9mm 协议（TEST 按被试摆位，FALL 沿用模板规划，差 6.8mm/13.2°），
+各自带 reverse。旧判据「同规格 EPI 扫描框分成 >1 组即 warn」把两对各自正确的配对全报了。
+现改为读 CSA `PhaseEncodingDirectionPositive`（只比相对极性，见 references/shim.md §5e）：
+组内正反极性齐全 → 自洽不报；只有一种极性且相反极性在别的组 → 报「func 与反向 PE 定位不配对」；
+读不到极性 → 退回旧判据。tsv 新增 `pe_pos`、`scan_group` 列。测试：tests/test_qc_shim_logic.py。
 
 ## B. 开发备忘（改代码 / 写测试时）
 

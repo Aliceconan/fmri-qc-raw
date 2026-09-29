@@ -220,6 +220,24 @@ def slice_center_from_dicom(ds):
 
 
 # ---------------------------------------------------------------- 主流程
+def pe_polarity(ds):
+    """CSA image header 的 PhaseEncodingDirectionPositive（0/1），读不到返回 None。
+
+    只用来判断两个 series 极性**是否相反**（func 与 reverse 必须相反），
+    不能折算成解剖方向（references/shim.md §5e）。
+    """
+    try:
+        import warnings
+        from nibabel.nicom import csareader
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            csa = csareader.get_csa_header(ds, "image")
+            v = csareader.get_scalar(csa, "PhaseEncodingDirectionPositive") if csa else None
+        return int(v) if v is not None else None
+    except Exception:                                         # noqa: BLE001
+        return None
+
+
 def collect(root: Path):
     recs = index_series(root)
     rows = []
@@ -244,6 +262,7 @@ def collect(root: Path):
                    ref_ampl=d.get(KREF), man_ref=d.get(KMANREF),
                    rf_ampl=d.get(KRFAMP), flip_nom=d.get(KFLIP),
                    ascconv=d, ds=ds)
+        rec["pe_pos"] = pe_polarity(ds)
         if rec["has_shim"]:
             sh = shim_box(d)
             rec.update(shimbox=sh, cmp=compare(sh, sc))
@@ -319,12 +338,30 @@ def judge(rows, max_offset, max_angle, max_rot):
             for r in ms:
                 r["scan_group"] = i
         if len(sub) > 1:
+            # 同规格分成多组本身不一定是错：同一 session 里可以有两套同规格协议
+            # 各自摆位（CHANGELOG §20）。真正的问题是 func 和它的 reverse 落在
+            # 不同组。所以按 PE 极性判：组内正反极性齐全 = 自洽；只有一种极性、
+            # 而另一种极性出现在别的组里 = 配对跨了组。读不到极性时退回旧判据。
+            pols = {i: {r.get("pe_pos") for r in ms} for i, ms in
+                    enumerate(sub.values(), 1)}
+            known = all(None not in p for p in pols.values())
+            allpol = set().union(*pols.values())
             for r in members:
+                p = pols[r["scan_group"]]
+                if known and len(p) == 2:
+                    r["scan_group_ok"] = True
+                    continue
+                if known and not (allpol - p):
+                    r["scan_group_ok"] = True      # 其它组也没有相反极性，不是配对问题
+                    continue
+                r["scan_group_ok"] = False
                 if r["status"] == "pass":
                     r["status"] = "warn"
                 r["reason"].append(
                     f"同规格 EPI 的扫描框分成 {len(sub)} 组（本 series 属第 "
-                    f"{r['scan_group']} 组）——func 与反向 PE 图定位可能不配对")
+                    f"{r['scan_group']} 组）——" +
+                    ("本组只有一种 PE 极性，相反极性在别的组：func 与反向 PE 定位不配对"
+                     if known else "读不到 PE 极性，无法确认 func 与反向 PE 是否配对"))
         scangrp.update({(k, id(members)): v for k, v in sub.items()})
 
     # [3] 匀场结果分组：框一样不代表 adjust 结果一样
@@ -572,13 +609,16 @@ def print_scan_groups(spec):
         if len(sub) == 1:
             print(f"    ✓ 全部 {len(members)} 个 series 定位一致")
             continue
-        print(f"    ⚠ 分成 {len(sub)} 组")
+        ok_all = all(r.get("scan_group_ok") for r in members)
+        print(f"    {'✓' if ok_all else '⚠'} 分成 {len(sub)} 组"
+              f"{'（每组内 func/反向 PE 齐全，各自配对正确）' if ok_all else ''}")
         base = None
         for gid, ms in sorted(sub.items()):
             sc = ms[0]["scan"]
             names = ", ".join(f"{m['series']}:{m['desc'][:26]}" for m in ms)
+            pol = sorted({m.get("pe_pos") for m in ms}, key=str)
             print(f"      扫描框组#{gid}  center={sc['center'].round(2)} "
-                  f"rot={sc['rot']:.3f}°")
+                  f"rot={sc['rot']:.3f}°  PE极性={pol}")
             print(f"        {names}")
             if base is None:
                 base = sc
@@ -602,7 +642,7 @@ TSV_COLS = ["series", "series_number", "acq_time",
             "adj_prot_id", "shim_group", "f0", "ref_ampl", "manual_ref_ampl",
             "offset_mm", "along_mm", "inplane_mm",
             "normal_deg", "rot_vs_group_deg", "shimbox_ro", "shimbox_pe", "shimbox_th",
-            "scanbox_ro", "scanbox_pe", "scanbox_th", "reason"]
+            "scanbox_ro", "scanbox_pe", "scanbox_th", "pe_pos", "scan_group", "reason"]
 
 
 def tsv_row(r):
@@ -631,7 +671,7 @@ def tsv_row(r):
 
     if r.get("ascconv"):            # 有 ASCCONV → adjustment 字段可用
         for k in ("n_slices", "coupled", "shim_mode", "adj_prot_id", "f0",
-                  "shim_group"):
+                  "shim_group", "pe_pos", "scan_group"):
             if r.get(k) is not None:
                 v[k] = r[k]
         if r.get("ref_ampl") is not None:
