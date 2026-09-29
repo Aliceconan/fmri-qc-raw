@@ -318,8 +318,13 @@ func→func（都是 AP）  ty = −5.54 mm
 `global` 模式下再进一步：同一几何组内，取**平均 outlier 最低的那个 run** 的
 min-outlier 卷作为全组基准。
 
-**几何分组键**：`(subject, session, dim_str, vox_str, pe_dir)`。
-分辨率/矩阵/PE 不同的 run 之间做刚体配准没有意义，必须分开。
+**几何分组键**：`(subject, session, dim_str, vox_str, pe_dir)` 粗分，再按层面规划
+聚类（FOV 中心差 ≤ `presc_group_shift_mm`、朝向差 ≤ `presc_group_angle_deg`，
+默认 1mm / 1°），结果写在 `geom_group`。分辨率/矩阵/PE 不同的 run 之间做刚体
+配准没有意义；规划不同的 run 之间 3dvolreg 会把规划差当头动（它在体素网格里
+配准，不理会朝向差），也必须分开。见 pitfalls §5h。
+
+**这个共享基准卷只用于头动。** tSNR 另配到每个 run 自己的 min-outlier 卷，见 §4。
 
 ---
 
@@ -329,7 +334,7 @@ min-outlier 卷作为全组基准。
 |---|---|---|
 | `outlier_fraction` | `3dToutcount -automask -fraction -legendre` | 每个 TR 中被判为时间序列离群的体素比例 |
 | `dvars` | `3dTto1D -method dvars` | **在未做 MoCo 的原始数据上算**，因此比预处理后偏高，只做相对比较 |
-| `tsnr_median` | `3dvolreg` 输出 → `3dTstat -cvarinv` → 脑掩膜内取中位数 | `-cvarinv` 会先去掉均值+线性趋势再算 stdev。**必须在 MoCo 之后算**，否则测的是头动 |
+| `tsnr_median` | `3dvolreg` 配到**本 run 自己的** min-outlier 卷 → `3dTstat -cvarinv` → 本 run automask 内取中位数 | `-cvarinv` 会先去掉均值+线性趋势再算 stdev。**必须在 MoCo 之后算**，否则测的是头动。**不能用组内共享基准卷的配准结果**：离基准越远重采样越狠，插值平滑压低 stdev，tSNR 虚高（实测 +16%），见 pitfalls §5h。`tsnr_base=own` 标记新口径 |
 | `gs_drift_pct` | 全脑均值时间序列（跳过前 5 帧）线性拟合，`\|slope × N\| / mean × 100` | 扫描仪漂移 / 被试逐渐移出视野 |
 | `n_nonsteady_est` | 全脑均值前 10 帧中，偏离稳态中位数 > 5×MAD 的**连续前缀**长度 | 未剔除的 dummy 或未达稳态 |
 
@@ -362,7 +367,8 @@ min-outlier 卷作为全组基准。
 | `tsnr_warn` / `tsnr_fail` | **绝对下限**，只当「明显坏掉」的兜底。⚠ 必须按自己的场强/分辨率/线圈重标定，默认值面向 3T 3mm |
 | `tsnr_rel_warn` / `tsnr_rel_fail` | **占同协议队列中位数的百分比**（默认 70% / 50%）。这是 MRIQC 推荐的做法，换场强换序列都不用改，是更可靠的那一道 |
 
-按 `(task, 矩阵, 体素)` 分组，组内 run 数 ≥ `tsnr_rel_min_n`（默认 3）才算相对值。
+按 `(task, acq, 矩阵, 体素)` 分组，组内 run 数 ≥ `tsnr_rel_min_n`（默认 3）才算相对值。
+acq 必须在键里：同 task 同矩阵的两套协议（如带宽不同）tSNR 本来就不同。
 
 ### 怎么给自己的协议定绝对下限
 
@@ -372,11 +378,17 @@ min-outlier 卷作为全组基准。
 
 | 协议 | 实测 tSNR | 建议 warn / fail |
 |---|---|---|
-| 7T 1.2mm iso GE-EPI, TR=2, 124 层, 32ch | 27.4 – 33.7（中位 29.9，8 个 run）| 20 / 12 |
+| 7T 1.2mm iso GE-EPI, TR=2, 124 层, 32ch（**旧口径**） | 27.4 – 33.7（中位 29.9，8 个 run）| 20 / 12 |
+| 同上（**新口径** `tsnr_base=own`，2026-09-28 一个 session） | 25.9 – 27.4（中位 26.3，6 个 run）| 暂沿用 20 / 12，攒够被试再重标 |
+| 7T 0.9mm iso GE-EPI, TR=3, 126 层, MB3 GRAPPA3（新口径） | 14.1 – 14.3（2 个 run，各 50 TR）| 样本太少，只作参考 |
 | 3T ~3.4×3.4×4mm GE-EPI, TR=2 | 27.4 – 52.3（12 个 run，另一数据集）| — |
 
 ⚠ 上面第一行是**本项目实测标定**，不是文献值。换线圈、换 TE、换 flip angle
 都要重测。
+
+⚠ 第一行是 **2026-09-29 之前的旧口径**（tSNR 沿用共享基准卷的配准结果），
+非基准 run 被插值平滑抬高过；新口径下同样的数据会略低，新旧对照见
+pitfalls §5h。门限 20 / 12 离实测中位数足够远，重标定前仍可当兜底用。
 
 ### 非稳态帧的判读
 

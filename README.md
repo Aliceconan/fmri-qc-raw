@@ -48,7 +48,7 @@ python3 scripts/qc_raw.py --bids /path/to/bids --config qc_config.yaml --jobs 8
 python3 scripts/qc_raw.py --rejudge /path/to/bids/derivatives/qc-raw --config qc_config.yaml
 ```
 
-产物：`qc_raw_runs.tsv`（一行一个 run，53 列，含 status + reason）、`qc_raw_subjects.tsv`（准入名单）、`report.html`、`summary.txt`，以及 BIDS confounds 兼容列名的逐 run 头动时间序列。有 fail 退出码为 1。
+产物：`qc_raw_runs.tsv`（一行一个 run，76 列，含 status + reason）、`qc_raw_subjects.tsv`（准入名单）、`report.html`、`summary.txt`，以及 BIDS confounds 兼容列名的逐 run 头动时间序列。有 fail 退出码为 1。
 
 ### qc_shim.py
 

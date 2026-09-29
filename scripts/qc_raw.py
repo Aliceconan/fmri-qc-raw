@@ -106,6 +106,12 @@ DEFAULT_CFG = {
     "fmap_disp_fail_vox": 2.0,
     "presc_shift_warn": 2.0,      # mm，FOV 中心偏离组内中位规划
     "presc_angle_warn": 2.0,      # 度，层面朝向偏离
+    # 几何分组的层面规划容差：超出即视为另一次规划，单独成组、单独选基准卷。
+    # 3dvolreg 在体素网格里配准，不理会两套规划的朝向差，跨规划配准会把
+    # 规划差当成头动，重采样还会平滑掉噪声、抬高 tSNR（pitfalls §5h）。
+    # 同一协议复制出来的 run 规划完全相同（差 0.00），1mm/1° 足够宽。
+    "presc_group_shift_mm": 1.0,
+    "presc_group_angle_deg": 1.0,
     "b0_drift_warn": 2.0,         # mm，整场 PE 轴 B0 漂移的告警线（自定）
     # --- 运行控制 ---
     "compute_tsnr": True,
@@ -329,6 +335,44 @@ def scan_time_key(v):
 ANAT_AXIS = {"R": 0, "L": 0, "A": 1, "P": 1, "S": 2, "I": 2}
 
 
+def presc_diff(a, b):
+    """两次层面规划之差：(FOV 中心距离 mm, 朝向夹角 deg)。缺信息返回 None。"""
+    if not (a.get("fov_centre") and a.get("orient_cols")
+            and b.get("fov_centre") and b.get("orient_cols")):
+        return None
+    shift = float(np.linalg.norm(np.asarray(a["fov_centre"], float)
+                                 - np.asarray(b["fov_centre"], float)))
+    M = np.asarray(a["orient_cols"], float).T @ np.linalg.inv(
+        np.asarray(b["orient_cols"], float).T)
+    ang = float(np.degrees(np.arccos(np.clip((np.trace(M) - 1) / 2, -1, 1))))
+    return shift, ang
+
+
+def cluster_prescriptions(items, shift_tol, ang_tol):
+    """按层面规划聚类，返回与 items 等长的簇编号（0 起）。
+
+    贪心：按采集时间遍历，落进第一个代表规划在容差内的簇，否则新开一簇。
+    缺规划信息的项并入 0 号簇（保持旧行为，不因缺字段拆组）。
+    """
+    order = sorted(range(len(items)),
+                   key=lambda i: scan_time_key(items[i].get("scan_date")))
+    reps, labels = [], [0] * len(items)
+    for i in order:
+        for k, rep in enumerate(reps):
+            d = presc_diff(items[i], rep)
+            if d is None or (d[0] <= shift_tol and d[1] <= ang_tol):
+                labels[i] = k
+                break
+        else:
+            reps.append(items[i])
+            labels[i] = len(reps) - 1
+    return labels
+
+
+def geom_label(sub, ses, dim_str, vox_str, pe, k):
+    return f"{sub}|{ses or '-'}|{dim_str}|{vox_str}|{pe}|presc{k}"
+
+
 def scan_fmaps(bids_dir: Path, subject, session):
     """收集该 session 的 reverse-PE fmap（*_epi.nii*）。"""
     sdir = bids_dir / subject / session if session else bids_dir / subject
@@ -340,12 +384,22 @@ def scan_fmaps(bids_dir: Path, subject, session):
         js, _ = sidecar_json(f)
         js = js or {}
         try:
-            aff = nib.load(str(f)).affine
+            img = nib.load(str(f))
+            aff = img.affine
         except Exception:                                     # noqa: BLE001
             continue
+        shape = img.shape
+        zooms = [float(z) for z in img.header.get_zooms()[:3]]
+        rot = aff[:3, :3]
+        ents = parse_entities(f.name)
         out.append({
             "path": str(f), "name": f.name.split(".nii")[0],
-            "run": parse_entities(f.name).get("run"),
+            "run": ents.get("run"),
+            "acq": ents.get("acq", ""),
+            "dim_str": "x".join(str(s) for s in shape[:3]),
+            "vox_str": "x".join(f"{z:.2f}" for z in zooms),
+            "fov_centre": (rot @ ((np.array(shape[:3]) - 1) / 2.0) + aff[:3, 3]).tolist(),
+            "orient_cols": (rot / np.linalg.norm(rot, axis=0)).T.tolist(),
             "pe_dir": js.get("PhaseEncodingDirection"),
             "pe_anat": pe_direction(aff, js.get("PhaseEncodingDirection")),
             "scan_date": js.get("AcquisitionDateTime") or js.get("AcquisitionTime"),
@@ -357,12 +411,26 @@ def scan_fmaps(bids_dir: Path, subject, session):
 def pair_fmap(run, fmaps):
     """给一个 func run 找配对的 fmap。
 
-    优先级：BIDS 的 IntendedFor → run 实体号相同 → 采集时间最近。
+    先限定候选：矩阵与体素必须和 func 相同（不同分辨率的 reverse-PE 不可能
+    服务这个 run）；func 带 acq 且有同 acq 的 fmap 时，再收窄到同 acq。
+    之后的优先级：BIDS 的 IntendedFor → run 实体号相同 → 采集时间最近。
     时间最近是最稳的兜底：fmap 少于 run 时（一个 fmap 服务多个 run），
     只有时间距离才有物理意义。
+
+    不先限定会配错：同一 session 里两套 0.9mm 测试协议 + 1.2mm 主实验时，
+    按时间就近把 A 协议的 func 配到了 B 协议的 reverse-PE 上（pitfalls §5h）。
     """
     if not fmaps:
         return None, None
+    same_geom = [fm for fm in fmaps
+                 if fm.get("dim_str") == run.get("dim_str")
+                 and fm.get("vox_str") == run.get("vox_str")]
+    if same_geom:
+        fmaps = same_geom
+    if run.get("acq"):
+        same_acq = [fm for fm in fmaps if fm.get("acq") == run["acq"]]
+        if same_acq:
+            fmaps = same_acq
     for fm in fmaps:
         it = fm.get("intended_for")
         if not it:
@@ -520,8 +588,17 @@ def enorm_afni(mp):
     return np.concatenate([[np.nan], np.sqrt((d ** 2).sum(axis=1))])
 
 
-def phase_c(run, tmp_root, base_spec, mask, compute_tsnr):
-    """3dvolreg（对 base_spec）+ DVARS + 可选 tSNR。"""
+def phase_c(run, tmp_root, base_spec, own_base_spec, mask, compute_tsnr):
+    """3dvolreg（对 base_spec）取头动 + DVARS + 可选 tSNR。
+
+    头动和 tSNR 用**不同的基准卷**：
+      - 头动配到组内共享的 base_spec —— run 间位移才可比
+      - tSNR 配到本 run 自己的 min-outlier 卷 own_base_spec
+    tSNR 若沿用共享基准，离基准越远的 run 被重采样得越狠，插值平滑压低
+    时间标准差，tSNR 虚高（实测跨规划 6.2mm/13° 时 +16%）；而且 mask 是
+    在本 run 原位做的，数据被挪走后 mask 就对不上。配回自己的卷，数据几乎
+    不动，mask 也天然对齐。代价：非基准 run 多跑一次不写盘的 3dvolreg。
+    """
     out = {"name": run["name"], "error": None}
     try:
         tmp = Path(tmp_root) / run["name"]
@@ -529,7 +606,10 @@ def phase_c(run, tmp_root, base_spec, mask, compute_tsnr):
         src = run["path"]
         mot_f = tmp / "motion.1D"
         maxd_f = tmp / "maxdisp.1D"
-        volreg_prefix = str(tmp / "volreg.nii.gz") if compute_tsnr else "NULL"
+        tsnr_prefix = str(tmp / "volreg_own.nii.gz")
+        shared_is_own = (base_spec == own_base_spec)
+        # 基准卷就是自己的卷时一次配准两用，否则头动这次不写盘
+        volreg_prefix = tsnr_prefix if (compute_tsnr and shared_is_own) else "NULL"
 
         cmd = ["3dvolreg", "-zpad", "4",
                "-base", base_spec,
@@ -538,6 +618,9 @@ def phase_c(run, tmp_root, base_spec, mask, compute_tsnr):
                "-maxdisp1D", str(maxd_f),
                "-overwrite", src]
         run_cmd(cmd)
+        if compute_tsnr and not shared_is_own:
+            run_cmd(["3dvolreg", "-zpad", "4", "-base", own_base_spec,
+                     "-prefix", tsnr_prefix, "-overwrite", src])
 
         mp = read_1d(mot_f)                       # (T, 6) AFNI 口径
         maxdisp = read_1d(maxd_f).ravel()         # 每个 TR 相对 base 的最大体素位移
@@ -558,16 +641,17 @@ def phase_c(run, tmp_root, base_spec, mask, compute_tsnr):
             out["dvars"] = []
             out["dvars_error"] = str(e)[:300]
 
-        # tSNR：必须在 MoCo 之后算才有意义
-        if compute_tsnr and Path(volreg_prefix).exists():
+        # tSNR：必须在 MoCo 之后算才有意义。-cvarinv 在算 stdev 前去掉均值+线性趋势
+        if compute_tsnr and Path(tsnr_prefix).exists():
             tsnr_f = tmp / "tsnr.nii.gz"
-            run_cmd(["3dTstat", "-cvarinv", "-prefix", str(tsnr_f), volreg_prefix])
+            run_cmd(["3dTstat", "-cvarinv", "-prefix", str(tsnr_f), tsnr_prefix])
             t = nib.load(str(tsnr_f)).get_fdata()
             m = nib.load(mask).get_fdata() > 0
             vals = t[m]
             vals = vals[np.isfinite(vals) & (vals > 0)]
             out["tsnr_median"] = float(np.median(vals)) if vals.size else None
-            os.remove(volreg_prefix)
+            out["tsnr_base"] = "own"
+            os.remove(tsnr_prefix)
             os.remove(tsnr_f)
     except Exception as e:                                    # noqa: BLE001
         out["error"] = f"{type(e).__name__}: {e}"
@@ -633,27 +717,38 @@ def phase_fmap_traj(fmaps, tmp_root):
 
     用来估计 B0 漂移：func 轨迹含 +畸变漂移，fmap 轨迹含 −畸变漂移，
     两者之差的一半就是畸变漂移的量级估计。
+
+    按 (矩阵, 体素, acq) 分组，每组各自以组内第一个 fmap 为零点。
+    不分组时，一个 session 里混了 1.2mm 和 0.9mm 的 reverse-PE，3dvolreg
+    因网格不同直接报错，整场轨迹全丢（pitfalls §5h）。
+    返回 {fmap_name: (组键, 6 参数)}，只有同组的轨迹值可以相减。
     """
-    if len(fmaps) < 2:
-        return {}
+    groups = defaultdict(list)
+    for fm in fmaps:
+        groups[(fm.get("dim_str"), fm.get("vox_str"), fm.get("acq", ""))].append(fm)
     tmp = Path(tmp_root) / "fmap_traj"
     tmp.mkdir(parents=True, exist_ok=True)
-    means = {}
-    for fm in fmaps:
-        m = tmp / f"{fm['name']}_mean.nii.gz"
-        run_cmd(["3dTstat", "-mean", "-prefix", str(m), "-overwrite", fm["path"]])
-        means[fm["name"]] = str(m)
-    ref = fmaps[0]["name"]
     traj = {}
-    for fm in fmaps:
-        if fm["name"] == ref:
-            traj[fm["name"]] = np.zeros(6)
+    for gkey, grp in groups.items():
+        if len(grp) < 2:
             continue
-        f1 = tmp / f"{fm['name']}_to_ref.1D"
-        run_cmd(["3dvolreg", "-zpad", "4", "-base", means[ref], "-prefix", "NULL",
-                 "-1Dfile", str(f1), "-overwrite", means[fm["name"]]])
-        mp = afni_to_bids_motion(read_1d(f1))
-        traj[fm["name"]] = mp[0] if mp.shape[0] else np.zeros(6)
+        gid = "|".join(str(x) for x in gkey)
+        grp = sorted(grp, key=lambda fm: scan_time_key(fm.get("scan_date")))
+        means = {}
+        for fm in grp:
+            m = tmp / f"{fm['name']}_mean.nii.gz"
+            run_cmd(["3dTstat", "-mean", "-prefix", str(m), "-overwrite", fm["path"]])
+            means[fm["name"]] = str(m)
+        ref = grp[0]["name"]
+        for fm in grp:
+            if fm["name"] == ref:
+                traj[fm["name"]] = (gid, np.zeros(6))
+                continue
+            f1 = tmp / f"{fm['name']}_to_ref.1D"
+            run_cmd(["3dvolreg", "-zpad", "4", "-base", means[ref], "-prefix", "NULL",
+                     "-1Dfile", str(f1), "-overwrite", means[fm["name"]]])
+            mp = afni_to_bids_motion(read_1d(f1))
+            traj[fm["name"]] = (gid, mp[0] if mp.shape[0] else np.zeros(6))
     return traj
 
 
@@ -922,14 +1017,26 @@ def main():
         r["brain_edge_frac"] = a.get("brain_edge_frac")
 
     # ---- 几何分组 + 选基准卷 ----
-    # 分辨率/矩阵/PE 不同的 run 之间做刚体配准没有意义，必须分组
-    groups = defaultdict(list)
+    # 分辨率/矩阵/PE 不同的 run 之间做刚体配准没有意义，必须分组；
+    # 同分辨率但层面规划不同（另一套协议、没按被试重摆的模板位置）也要分开：
+    # 3dvolreg 在体素网格里配准，跨规划会把规划差当成头动（pitfalls §5h）
+    coarse = defaultdict(list)
     for r in runs:
         if r.get("qc_error"):
             continue
-        key = (r["subject"], r["session"], r.get("dim_str"), r.get("vox_str"),
-               r.get("pe_dir"))
-        groups[key].append(r)
+        coarse[(r["subject"], r["session"], r.get("dim_str"), r.get("vox_str"),
+                r.get("pe_dir"))].append(r)
+    groups = defaultdict(list)
+    for ck, grp in coarse.items():
+        labels = cluster_prescriptions(grp, cfg["presc_group_shift_mm"],
+                                       cfg["presc_group_angle_deg"])
+        for r, k in zip(grp, labels):
+            r["geom_group"] = geom_label(*ck, k)
+            groups[r["geom_group"]].append(r)
+
+    for r in runs:
+        if not r.get("qc_error"):
+            r["_own_base_spec"] = f"{r['path']}[{r['_min_out_idx']}]"
 
     for key, grp in groups.items():
         if cfg["motion_base"] == "per-run":
@@ -954,8 +1061,8 @@ def main():
     c_res = {}
     todo = [r for r in runs if not r.get("qc_error")]
     with ProcessPoolExecutor(max_workers=args.jobs) as ex:
-        futs = {ex.submit(phase_c, r, tmp_root, r["_base_spec"], r["_mask"],
-                          cfg["compute_tsnr"]): r["name"] for r in todo}
+        futs = {ex.submit(phase_c, r, tmp_root, r["_base_spec"], r["_own_base_spec"],
+                          r["_mask"], cfg["compute_tsnr"]): r["name"] for r in todo}
         for i, fut in enumerate(as_completed(futs), 1):
             res = fut.result()
             c_res[res["name"]] = res
@@ -1000,7 +1107,8 @@ def main():
                 if (r["subject"], r["session"]) == key and r.get("fmap_name"):
                     t = traj.get(r["fmap_name"])
                     if t is not None:
-                        r["fmap_pose"] = [float(x) for x in t]
+                        r["fmap_traj_group"] = t[0]
+                        r["fmap_pose"] = [float(x) for x in t[1]]
 
     # ---- 汇总逐 run 指标 ----
     for r in runs:
@@ -1053,6 +1161,7 @@ def main():
             "dvars_mean": float(np.mean(dvars[1:])) if dvars.size > 1 else None,
             "dvars_p95": float(np.percentile(dvars[1:], 95)) if dvars.size > 1 else None,
             "tsnr_median": c.get("tsnr_median"),
+            "tsnr_base": c.get("tsnr_base"),
             "n_nonsteady_est": estimate_nonsteady(r["_gs"]),
             "gs_drift_pct": estimate_drift_pct(r["_gs"]),
         })
@@ -1169,10 +1278,11 @@ def finalize(runs, cfg, bids, out_dir, write_motion, want_report, elapsed=None):
     # 技师中途重新定位（新 localizer + 重新规划层面）会让 FOV 中心和层面朝向
     # 跳变。这不是头动，是操作动作，但后果一样严重：不同规划下的 run 处在
     # 不同体素网格、磁化率畸变模式也不同。以组内**中位**规划为参照。
+    # 键里带 acq：不同 acq 是不同协议，各自按自己的规划摆，不算「中途重新定位」
     presc = defaultdict(list)
     for r in runs:
         if r.get("fov_centre") and r.get("orient_cols"):
-            presc[(r.get("subject"), r.get("session"), r.get("task"),
+            presc[(r.get("subject"), r.get("session"), r.get("task"), r.get("acq"),
                    r.get("dim_str"), r.get("vox_str"))].append(r)
     for _, grp in presc.items():
         cen = np.median(np.array([r["fov_centre"] for r in grp], dtype=float), axis=0)
@@ -1204,10 +1314,13 @@ def finalize(runs, cfg, bids, out_dir, write_motion, want_report, elapsed=None):
     # 实测踩过：被试在前两个 run 安顿下来，基准卷选中起始位置的 run-01，
     # 结果 4 个头位彼此一致的 run 全被判 fail，而真正离群的 run-01 判 pass。
     # 判定必须相对「多数 run 共同的头位」，即逐分量中位数。
+    # 分组必须和配准基准的几何组一致：不同组的 pose 相对不同基准卷，不可比。
+    # 旧结果没有 geom_group 字段时退回旧分组键
     pose_groups = defaultdict(list)
     for r in runs:
         if r.get("pose_median"):
-            pose_groups[(r.get("subject"), r.get("session"),
+            pose_groups[r.get("geom_group") or
+                        (r.get("subject"), r.get("session"),
                          r.get("dim_str"), r.get("vox_str"),
                          r.get("pe_dir"))].append(r)
     for _, grp in pose_groups.items():
@@ -1220,11 +1333,13 @@ def finalize(runs, cfg, bids, out_dir, write_motion, want_report, elapsed=None):
 
     # ---- 相对 tSNR：同协议队列内部比 ----
     # 文献里没有可引的 tSNR 绝对门限（见 references/metrics.md §4.1），
-    # MRIQC 的建议做法就是「相对本队列找离群」。按 (task, 矩阵, 体素) 分组，
-    # 组内 run 数 >= tsnr_rel_min_n 才有可比基线。
+    # MRIQC 的建议做法就是「相对本队列找离群」。按 (task, acq, 矩阵, 体素) 分组，
+    # 组内 run 数 >= tsnr_rel_min_n 才有可比基线。acq 必须在键里：同 task 同矩阵
+    # 的两套协议（如带宽不同）tSNR 本来就不同，混成一个基线会互相误报
     by_proto = defaultdict(list)
     for r in runs:
-        by_proto[(r.get("task"), r.get("dim_str"), r.get("vox_str"))].append(r)
+        by_proto[(r.get("task"), r.get("acq"), r.get("dim_str"),
+                  r.get("vox_str"))].append(r)
     for _, grp in by_proto.items():
         vals = [r["tsnr_median"] for r in grp if r.get("tsnr_median")]
         if len(vals) < cfg["tsnr_rel_min_n"]:
@@ -1444,8 +1559,9 @@ RUN_COLS = [
     ("outlier_frac_mean", "f4"), ("outlier_frac_max", "f4"),
     ("n_out_gt_thresh", "i"), ("pct_out_gt_thresh", "f2"),
     ("dvars_mean", "f2"), ("dvars_p95", "f2"),
-    ("tsnr_median", "f2"), ("tsnr_rel_pct", "f1"),
+    ("tsnr_median", "f2"), ("tsnr_rel_pct", "f1"), ("tsnr_base", "s"),
     ("gs_drift_pct", "f2"), ("n_nonsteady_est", "i"),
+    ("geom_group", "s"),
     ("base_run", "s"), ("base_volume", "i"), ("min_outlier_index", "i"),
     ("path", "s"),
 ]
@@ -1569,8 +1685,15 @@ def summarize_subjects(runs, bids: Path, cfg):
         # 两者之差的一半 ≈ 畸变漂移；之和的一半 ≈ 真实头动。
         # ⚠ 这依赖「畸变严格反对称」的假设，而且刚体拟合只给全局平均位移，
         #   不是畸变场本身 —— 是量级估计，不是测量。
+        # func pose 只在同一几何组内可比（同一基准卷），fmap pose 只在同一轨迹组
+        # 内可比（同一零点）。取配对 run 最多的那个组合来估，避免把 1.2mm 与
+        # 0.9mm 的 pose 相减得出无意义的「漂移」
         b0_drift = head_drift_pe = None
-        paired = [r for r in grp if r.get("pose_median") and r.get("fmap_pose")]
+        cand = defaultdict(list)
+        for r in grp:
+            if r.get("pose_median") and r.get("fmap_pose"):
+                cand[(r.get("geom_group"), r.get("fmap_traj_group"))].append(r)
+        paired = max(cand.values(), key=len) if cand else []
         if len(paired) >= 2:
             pe = next((r.get("pe_anat") for r in paired if r.get("pe_anat")), None)
             ax = ANAT_AXIS.get(pe.split("->")[0]) if pe else 1

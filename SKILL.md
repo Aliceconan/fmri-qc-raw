@@ -242,7 +242,7 @@ python3 "$SKILL_DIR/scripts/qc_raw.py" --rejudge "$PROJECT_DIR/bids/derivatives/
 | `-o/--out` | 输出目录，默认 `<bids>/derivatives/qc-raw` |
 | `--jobs` | 并行 run 数，默认 CPU 数的一半 |
 | `--no-tsnr` | 跳过 tSNR（唯一需要写中间文件的步骤） |
-| `--motion-base global\|per-run` | 默认 `global`：同几何组所有 run 配到同一基准卷，才能算 run 间头动 |
+| `--motion-base global\|per-run` | 默认 `global`：同几何组所有 run 配到同一基准卷，才能算 run 间头动。只影响头动；tSNR 始终配到本 run 自己的卷 |
 | `--keep-tmp` | 保留中间文件排查用 |
 | `--rejudge OUTDIR` | 从已有 `qc_raw.json` 重新判定，不碰 AFNI。调阈值 / 补协议表用 |
 
@@ -252,7 +252,7 @@ python3 "$SKILL_DIR/scripts/qc_raw.py" --rejudge "$PROJECT_DIR/bids/derivatives/
 
 ```
 derivatives/qc-raw/
-  qc_raw_runs.tsv        一行一个 run，53 列，含 status + reason
+  qc_raw_runs.tsv        一行一个 run，76 列，含 status + reason
   qc_raw_subjects.tsv    一行一个 sub[_ses]，准入名单
   qc_raw.json            机器可读全量（含所用阈值，便于溯源）
   report.html            单文件报告，fail 的 run 默认展开曲线
@@ -361,9 +361,36 @@ subject status func_pe fmap_pe  pe_opposite_ok  reason
 
 ### 几何分组
 
-分辨率/矩阵/PE 方向不同的 run 之间做刚体配准没有意义，脚本按
-`(subject, session, dim, vox, pe_dir)` 分组，每组独立选基准卷，
-run 间头动只在组内算。
+分辨率/矩阵/PE 方向不同的 run 之间做刚体配准没有意义，脚本先按
+`(subject, session, dim, vox, pe_dir)` 粗分，再在组内按**层面规划**聚类
+（FOV 中心差 > `presc_group_shift_mm`=1mm 或朝向差 > `presc_group_angle_deg`=1°
+即拆成另一组）。每组独立选基准卷，run 间头动只在组内算，组名写在
+`geom_group` 列。
+
+为什么要按规划拆：3dvolreg 在体素网格里配准、不理会两套规划的朝向差，
+同矩阵但摆位不同的两套协议（测试序列、没按被试重摆的模板位置）
+配到同一个基准卷，会把规划差当成头动，重采样还会把 tSNR 抬高。
+实测 6.2mm / 13° 的规划差让 tSNR 虚高 16%，见 pitfalls §5h。
+
+### tSNR 与头动用不同的基准卷
+
+- **头动**：配到组内共享基准卷（`--motion-base global`），run 间位移才可比
+- **tSNR**：一律配到**本 run 自己的** min-outlier 卷，再 `3dTstat -cvarinv`
+  （去均值 + 线性趋势），在本 run 的 automask 内取中位数。`tsnr_base=own`
+
+共享基准会让离基准远的 run 被重采样得更狠，插值平滑压低时间标准差，
+tSNR 系统性偏高——基准 run 自己反而最低。代价是非基准 run 多跑一次
+不写盘的 3dvolreg。**2026-09-29 之前的结果（没有 `tsnr_base` 列）是旧口径**，
+非基准 run 的 tSNR 偏高，别和新结果直接比。
+
+### fmap 配对与轨迹按几何分组
+
+- 配对先限定**同矩阵同体素**、func 带 acq 时再限定**同 acq** 的 fmap，
+  然后才走 IntendedFor → run 实体 → 采集时间最近。
+- fmap 轨迹（估 B0 漂移用）按 `(矩阵, 体素, acq)` 分组各自计算；
+  被试级 `b0_drift_pe_mm` 只在同一几何组 + 同一轨迹组内估。
+- 相对 tSNR（`tsnr_rel_pct`）按 `(task, acq, 矩阵, 体素)` 分组；
+  层面重新规划检测（`presc_shift_mm`）的分组也带 acq。
 
 ### 期望值：配置优先，否则比例推断
 
@@ -391,6 +418,13 @@ expected_volumes:
 ### tSNR 全线偏低
 默认阈值按 3T 3mm EPI 定（典型 60–100）。7T 高分辨率、多回波、小体素的 tSNR
 本来就低得多，必须改 `tsnr_warn/fail`，否则全是误报。
+
+### 拿 QC 表里的 tSNR 比两套序列
+QC 的 tSNR 是「找明显坏掉的 run」用的：只去线性趋势、中位数取在各自
+automask 内，两套摆位不同的序列覆盖的脑区也不同。**比序列要另算**：
+各自配回自己的卷、至少去二次趋势，只把最终 tSNR 图（最近邻）重采样到
+同一空间，在两者 mask 的交集内比。实测同一对数据，口径不同能让比值在
+0.94–1.09 之间摆，而序列间真实差异只有 2–4%（pitfalls §5h）。
 
 ### 某个被试所有 run 都报「整体协议与队列多数派不同」
 这是最值得停下来看的告警：该被试用了另一套采集参数（层数/体素/TE）。
