@@ -46,7 +46,7 @@ python3 + numpy + nibabel（pyyaml、matplotlib 可选）；`qc_shim.py` 只要 
 
 ```bash
 # [0] DICOM 阶段（转 BIDS 前）：匀场框 / 定位 / 发射校准 / 撞名。约 3 秒
-python3 "$SKILL_DIR/scripts/qc_shim.py" --dicom <dicom_session> -o <out>/qc-shim
+python3 "$SKILL_DIR/scripts/qc_shim.py" --dicom <dicom_session> -o "$PROJECT_DIR/derivatives/qc-shim/<sub>"
 
 # [1] 配置：7T 或高分辨率必须改 tSNR 门限
 cp "$SKILL_DIR/templates/qc_config.yaml" "$PROJECT_DIR/code/qc_config.yaml"
@@ -70,6 +70,14 @@ python3 "$SKILL_DIR/scripts/qc_summary.py" --bids <bids> --qc <qc-raw 输出目�
 | `--keep-tmp` | 保留中间文件 |
 
 有 fail 退出码为 1。7T 单被试 8 run 约 10 分钟。
+
+## 输出放哪
+
+- 正式结果写进项目：`qc_raw.py` 默认 `<bids>/derivatives/qc-raw`；`qc_shim.py` 写 `$PROJECT_DIR/derivatives/qc-shim/<sub>`。
+- 没有项目目录（试跑、只看一个 session、DICOM 还没转）时，放 `$HOME/work/<YYYYMMDD>_qc_<说明>/`，
+  先建再 `cd` 进去；临时脚本、nohup 日志也放这里。
+- **不要直接写到 `$HOME` 根下**，`-o` / `--bids` / 日志一律写绝对路径——ssh 远程执行时
+  当前目录就是 `~`，相对路径会全落在家目录。
 
 ## 产物
 
