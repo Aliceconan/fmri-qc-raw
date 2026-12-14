@@ -104,6 +104,13 @@ qc_shim.tsv / .json  （qc_shim.py）一行一个 series
 - **QC 的 tSNR 只用来找坏 run**，不要拿来比两套序列（pitfalls §18）。
 - 报 `volume 数 X != 期望 Y` → 回 bids-convert [7a] 处理后重跑。
 
+## 判定之后
+
+- 有 fail / warn：先按上面「判读」逐条看完、把处置写下来，再谈下一步。
+- 准入名单定了之后，可以向用户提下一步，不要替他决定：进预处理（fMRIPrep）；想要更全的图像质量指标或结构像、弥散像质控，再跑 MRIQC。本 skill 不查结构像，也不出 carpet plot。
+- 建议跑 MRIQC 时提醒一句：它默认把匿名化的指标上传到公共数据库，不想传要加 `--no-sub`。
+- 和 MRIQC 各管什么见 `README.md`「与 MRIQC 的关系」。两边的 FD 公式相同，但运动估计不同数值就不同，对照时看趋势和量级；tSNR、DVARS 算法细节不同，不能直接比。
+
 ## 按需参考（不要预先全读）
 
 | 文件 | 什么时候读 |

@@ -1,5 +1,7 @@
 # fmri-qc-raw
 
+[English](README.en.md) | 中文
+
 原始 fMRI 数据的入库体检工具。数据刚从扫描仪下来时回答一个问题：**这批数据能不能用，不能用的是哪几个 run、为什么。**
 
 同时是一个 [Claude Code](https://claude.com/claude-code) skill——克隆到 `~/.claude/skills/fmri-qc-raw` 就能用自然语言驱动；不用 Claude Code 也可以直接当命令行脚本跑。
@@ -72,6 +74,32 @@ python3 scripts/qc_shim.py --dicom /path/to/dcm --verify    # 核对本机型坐
 - **反向 PE 图和 func 的 affine 不一致时，`fslmerge` 会静默错位**。fslmerge 只按体素堆叠，不看 affine 也不重采样。实测一例面内差 4.100°，中心几乎不动但错位随离中心距离线性增长，FOV 边缘 6.44 mm（5.4 voxel）。topup 的模型里没有旋转项，会拿 PE 位移去硬解释它。
 - **run 间位移的参照点不能用配准基准卷**。基准卷按 min-outlier 选，可能正好落在头位分布边缘，于是 4 个头位一致的 run 全判 fail、唯一离群的那个判 pass——结论完全反了。
 
+## 与 MRIQC 的关系
+
+两个工具回答的问题不一样，可以串着用，不是二选一。
+
+- **fmri-qc-raw** 管的是采集刚结束时的事：数据齐不齐、协议有没有被改、匀场框放没放对，然后给每个 run 一个 pass / warn / fail 和原因，有 fail 时退出码非零，可以直接接进流水线。阈值在 YAML 里，改完用 `--rejudge` 重判。
+- **[MRIQC](https://mriqc.readthedocs.io/)** 算一套标准化的图像质量指标（IQM），出逐被试和组水平的可视化报告，结构像（T1w / T2w / FLAIR）和弥散像也查。它给的是指标和图，功能像没有 pass / fail 的结论（文档里只提到一个用 T1w 训练的分类器，会标出低质量的结构像），哪些 run 能用要研究者自己看着指标定。
+
+| | fmri-qc-raw | MRIQC |
+|---|---|---|
+| 匀场框、定位配对、发射校准（读 DICOM） | 有 | 没有 |
+| 完整性：run 数、volume 数、anat / fmap / sidecar / events | 有 | 不查；只能用 `--min-bold-length` 丢掉太短的 run |
+| 参数跨 run、跨被试是否一致 | 有 | 不比对；BIDS 元数据只是记进输出 |
+| 头动 | FD、enorm，run 内和 run 间位移 | FD（`fd_mean` `fd_num` `fd_perc`），每个 run 各算各的，没有 run 间位移的指标 |
+| 信号 | outlier、DVARS、tSNR、漂移、非稳态帧 | DVARS、tSNR、离群点（AOR）、非稳态帧之外，还有鬼影（GSR）、平滑度（FWHM）、EFC、FBER、GCOR 等 |
+| 结构像、弥散像质控 | 没有 | 有（T1w / T2w / FLAIR / DWI） |
+| 可视化 | 一页 `report.html`，逐 run 曲线 | 逐 run 报告（含 carpet plot）和组水平报告 |
+| pass / fail 判定 | 有，带原因 | 功能像没有 |
+| 运行环境 | AFNI + 几个 Python 包 | Docker / Singularity，或 pip 安装另配 AFNI、ANTs、FreeSurfer（SynthStrip） |
+| 数据外传 | 不联网 | 默认把匿名化的指标上传到公共数据库，`--no-sub` 关掉 |
+
+建议的顺序：扫描当天跑 `qc_shim.py` 和 `qc_raw.py`，缺 run、丢 sidecar、匀场框放歪这类问题当天就能发现，被试还约得回来。判定合格之后，想要更全的信号指标或结构像质控，再跑 MRIQC；然后进 fMRIPrep。
+
+头动和信号这两层是重合的。两边的 FD 是同一个公式（六个参数相邻帧差的绝对值之和，转动按 50 mm 半径换算成位移），MRIQC 默认的超阈门限是 0.2 mm。公式相同不等于数值相同：FD 跟着运动估计走，MRIQC 自己的文档也写了换一种头动校正引擎 `fd_mean` 就会变，所以两边对照时看趋势和量级，不要求逐帧相等。tSNR、DVARS 的算法细节（mask、是否标准化）不同，不能直接比。
+
+上表里 MRIQC 的部分按 26.1.1 版（2026-11-11 发布）的文档核对过，核对日期 2026-12-14。它更新很快，以它的文档为准。
+
 ## 依赖
 
 | | |
@@ -92,7 +120,7 @@ python3 scripts/qc_shim.py --dicom /path/to/dcm --verify    # 核对本机型坐
 - [`references/pitfalls.md`](references/pitfalls.md) — 已知陷阱，按「会不会让你得出错误结论」排序
 - [`templates/qc_config.yaml`](templates/qc_config.yaml) — 阈值配置模板
 
-文档是中文的。默认阈值面向 3T 3mm EPI，**7T 或高分辨率必须改 `tsnr_warn/fail`**，否则全是误报。
+除了英文 README（[`README.en.md`](README.en.md)），其余文档是中文的。默认阈值面向 3T 3mm EPI，**7T 或高分辨率必须改 `tsnr_warn/fail`**，否则全是误报。
 
 ## License
 
